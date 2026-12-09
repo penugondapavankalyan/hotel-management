@@ -1,0 +1,36 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000
+  },
+  "poll_interval_seconds": 1.0,
+  "event_loop": {
+    "status_check_every_polls": 30,
+    "housekeeping_interval_seconds": 5.0,
+    "reconcile_hotel_minutes": 60,
+    "reconcile_fallback_seconds": 300.0
+  },
+  "rate_limit_per_second": 5,
+  "llm": {
+    "model": "gemma4:cloud",
+    "timeout_seconds": 10.0,
+    "max_tokens": 256
+  },
+  "db_path": "hotel_agent.sqlite3",
+  "log_dir": "logs",
+  "log_level": "INFO",
+  "sla": {
+    "clean_deadline_minutes": 240,
+    "message_reply_minutes": 120,
+    "safety_reply_minutes": 30,
+    "repair_deadline_minutes": 120,
+    "cleaner_count": 2,
+    "clean_duration_minutes": 30,
+    "repair_duration_minutes": 45,
+    "arrival_wait_minutes": 30
+  },
+  "hotel_day": {
+    "start": "06:00",
+    "end": "22:00"
+  }
+}
