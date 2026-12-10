@@ -14,7 +14,6 @@ Contents
 8. [Out of scope and known limitations](#8-out-of-scope-and-known-limitations)
 9. [Security notes](#9-security-notes)
 
-Status note: the hotel API and the Ollama service have not been called from this code yet. Everything that depends on real responses is marked "unconfirmed" below and tracked in the Open Items of [`hotel-agent-plan.md`](hotel-agent-plan.md).
 
 ---
 
@@ -250,8 +249,6 @@ hotel-management/
 
 ### 4.1 Hotel API as consumed
 
-Source: the brief as recorded in [`hotel-agent-plan.md`](hotel-agent-plan.md), plus the models in [`api/schemas.py`](src/hotel_agent/api/schemas.py) and the client in [`api/client.py`](src/hotel_agent/api/client.py). Items marked **unconfirmed** are assumptions that must be checked on the first practice run.
-
 **Connection**
 
 - Base URL: `HOTEL_API_BASE_URL` (the template value is `https://ai-interview.azzurrohotels.com:3007/api/hotel/v1`).
@@ -410,7 +407,7 @@ The checkout fallback (step 2) does not call the validator. It applies its own c
 
 ### 5.5 Repairs
 
-- A repair is queued only when a guest message is analysed as a broken item and its topics include `room_problem`. The room is the booking's assigned room, otherwise the room whose `occupied_by` matches the booking id or guest. With no room, the repair is skipped and logged. Complaints such as noise or "dirty" do not trigger a repair.
+- A repair is queued only when a guest message is analysed as a broken item and its topics include `room_problem` or `safety` (for example "burning smell from the power socket"). The room is the booking's assigned room, otherwise the room whose `occupied_by` matches the booking id or guest. With no room, the repair is skipped and logged. Complaints such as noise or "dirty" do not trigger a repair.
 - Deadline is `queue time + sla.repair_deadline_minutes`. A room that already has a queued or in-progress repair is not queued again.
 - There is exactly one repair person (constant `REPAIRER_COUNT = 1`, not a configuration field). The earliest deadline goes first, and the next repair is dispatched on `repair.finished`.
 - If `POST /repair` fails, the task stays queued and no new attempt is made for 5 seconds.
@@ -639,7 +636,7 @@ A notice that is not a room hold, or that cannot be parsed, is logged at ERROR w
 - `GET /bookings` is paginated; all pages are fetched. Many bookings only get their `room_type` from this report, because `booking.changed` and `guest.arrived` events carry only ids and times.
 - `GET /events` can repeat events out of order. The dispatcher skips identical re-deliveries, and a stale `guest.checked_out` for a room that now holds a different guest is ignored (no cleaning is queued).
 - After the day ends every endpoint returns HTTP 410 (`HotelDayOverError`) and `GET /status` returns `finished: true`; the event loop then stops cleanly.
-- Delete `hotel_agent.sqlite3` before each new practice day.
+- Before each new practice day, stop the app and delete all three DB files: `rm -f hotel_agent.sqlite3 hotel_agent.sqlite3-wal hotel_agent.sqlite3-shm`.
 
 ## Fixes after practice day 3 (61/100)
 
@@ -651,3 +648,10 @@ A notice that is not a room hold, or that cannot be parsed, is logged at ERROR w
 - Notice: if no free room exists for a guest in a held room, a room reserved only for a not-yet-arrived guest is taken and that booking is re-allocated.
 - SQLite: busy timeout 15 s and no nested write sessions (the previous run hit "database is locked").
 - `GET /bookings` `room` is only trusted for in-house guests.
+
+## Fixes after practice day 4 (messages 17.4/20, then 100/100)
+
+- LLM model is `gemma4:cloud`. `gpt-oss:20b-cloud` spent its token budget on hidden reasoning and often returned empty content, so many messages fell back to keyword rules.
+- A safety message about a broken item (topic `safety` without `room_problem`) now also queues a repair. The keyword fallback recognises burning smell, smoke, sparks and short circuits.
+- `POST /clean` back-off: after a 409 "No cleaner is free" the cleaning dispatcher waits 4 s before trying again (previously 62 of 83 calls were rejected retries).
+- Latest practice result: 100/100 (rooms 30, requests 15, cleaning 10, messages and repairs 19.8, notice 25).
