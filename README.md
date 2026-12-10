@@ -177,7 +177,7 @@ Shutdown order: cancel and await the loop task, then close the LLM service, clos
 
 ### 2.5 Data stores
 
-Local state lives in one SQLite file (async SQLAlchemy ORM with the `aiosqlite` driver). Tables are created on first start. Pragmas set on every connection: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`.
+Local state lives in one SQLite file (async SQLAlchemy ORM with the `aiosqlite` driver). Tables are created on first start. Pragmas set on every connection: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`. Writers wait up to 15 seconds for a lock (busy timeout), and no service opens a nested write session.
 
 | Table | Purpose |
 |---|---|
@@ -402,7 +402,7 @@ The checkout fallback (step 2) does not call the validator. It applies its own c
 - On `guest.checked_out`: the room is marked dirty locally, a cleaning task is queued with priority 0 and deadline `check-out time + sla.clean_deadline_minutes`, and a dispatch pass runs. The local `occupied_by` value is cleared at the same time. An unparseable check-out time gives an empty deadline, which sorts first.
 - Queue order: priority descending (arrival-critical tasks have priority 100), then deadline ascending, then task id.
 - Dispatch sends `POST /clean` only while fewer than `sla.cleaner_count` tasks are in progress. It refreshes `/rooms` at most once per pass (and only if something is queued), then skips any room that is occupied or has a cleaner inside, so a cleaner is never sent into an occupied room.
-- If `POST /clean` fails, the task stays queued and is retried at the next pass.
+- If `POST /clean` fails, the task stays queued and is retried at the next pass. After a failure (for example 409 "No cleaner is free until HH:MM") the dispatcher waits 4 seconds before sending another `POST /clean`.
 - On `cleaning.finished`: tasks for that room are marked done, the room is marked clean with no cleaner inside, and the next queued task is dispatched.
 
 ### 5.5 Repairs
@@ -511,7 +511,7 @@ Dependencies (all pinned): `fastapi`, `uvicorn`, `httpx`, `SQLAlchemy`, `aiosqli
 ### 7.2 Configure
 
 1. Edit `.env` and fill in `HOTEL_API_KEY` and `OLLAMA_API_KEY` (and adjust the base URLs if needed).
-2. Set `llm.model` in `configurations.json` to the Ollama model you want. Choosing the model is still an open item (Open Item 1): no model name has been chosen or tested.
+2. Set `llm.model` in `configurations.json` to the Ollama model you want. The project uses `gemma4:cloud`, which returns valid JSON for guest messages and comments. Reasoning models such as `gpt-oss:20b-cloud` can spend their token budget on hidden reasoning and return empty content, so replies fall back to keyword rules.
 
 ### 7.3 Run
 
@@ -631,27 +631,8 @@ A `notice` event is parsed (LLM first, regex fallback) into rooms, a start time 
 
 A notice that is not a room hold, or that cannot be parsed, is logged at ERROR with the text and no action is taken, so you can act by hand. If no duration is stated the hold lasts to the end of the day. Raw `booking.created`, `booking.changed` and `notice` payloads are logged at INFO to help confirm their shapes.
 
-## Known API behaviour (from practice runs)
+## Known API behaviour
 
 - `GET /bookings` is paginated; all pages are fetched. Many bookings only get their `room_type` from this report, because `booking.changed` and `guest.arrived` events carry only ids and times.
 - `GET /events` can repeat events out of order. The dispatcher skips identical re-deliveries, and a stale `guest.checked_out` for a room that now holds a different guest is ignored (no cleaning is queued).
 - After the day ends every endpoint returns HTTP 410 (`HotelDayOverError`) and `GET /status` returns `finished: true`; the event loop then stops cleanly.
-- Before each new practice day, stop the app and delete all three DB files: `rm -f hotel_agent.sqlite3 hotel_agent.sqlite3-wal hotel_agent.sqlite3-shm`.
-
-## Fixes after practice day 3 (61/100)
-
-- Arrival no longer moves a guest who already has a valid room; the "better room" logic was removed (it caused five "moved for no reason" penalties).
-- The check-out fallback now runs the full validator (it ignored comments and other bookings' reservations, so a second guest could be sent into an occupied room).
-- Comments can now raise the minimum room size ("bigger bed") and imply step-free access ("wheelchair").
-- `children > 0` is a soft preference, not a hard rule (confirmed by the owner).
-- A guest who is already waiting gets soft preferences relaxed once, instead of leaving.
-- Notice: if no free room exists for a guest in a held room, a room reserved only for a not-yet-arrived guest is taken and that booking is re-allocated.
-- SQLite: busy timeout 15 s and no nested write sessions (the previous run hit "database is locked").
-- `GET /bookings` `room` is only trusted for in-house guests.
-
-## Fixes after practice day 4 (messages 17.4/20, then 100/100)
-
-- LLM model is `gemma4:cloud`. `gpt-oss:20b-cloud` spent its token budget on hidden reasoning and often returned empty content, so many messages fell back to keyword rules.
-- A safety message about a broken item (topic `safety` without `room_problem`) now also queues a repair. The keyword fallback recognises burning smell, smoke, sparks and short circuits.
-- `POST /clean` back-off: after a 409 "No cleaner is free" the cleaning dispatcher waits 4 s before trying again (previously 62 of 83 calls were rejected retries).
-- Latest practice result: 100/100 (rooms 30, requests 15, cleaning 10, messages and repairs 19.8, notice 25).
